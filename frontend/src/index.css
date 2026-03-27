@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    @apply bg-slate-950 text-slate-100;
+  }
+}
+
+/* Custom premium glows and animations */
+.glass-panel {
+  @apply bg-slate-900/60 backdrop-blur-md border border-slate-700/50 shadow-xl;
+}
+
+.text-gradient {
+  @apply bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-indigo-400 to-purple-400;
+}
+
+.markdown-body h1 {
+  @apply text-3xl font-bold mb-4 mt-6 text-slate-50;
+}
+
+.markdown-body h2 {
+  @apply text-2xl font-bold mb-3 mt-5 text-slate-200 border-b border-slate-800 pb-2;
+}
+
+.markdown-body h3 {
+  @apply text-xl font-semibold mb-2 mt-4 text-slate-300;
+}
+
+.markdown-body p {
+  @apply mb-4 leading-relaxed text-slate-300;
+}
+
+.markdown-body ul {
+  @apply list-disc list-inside mb-4 text-slate-300 marker:text-indigo-400;
+}
+
+.markdown-body blockquote {
+  @apply border-l-4 border-indigo-500 pl-4 py-1 mb-4 bg-slate-800/50 rounded-r-md text-slate-400 italic;
+}
+
+.markdown-body a {
+  @apply text-indigo-400 hover:text-indigo-300 underline underline-offset-4 decoration-indigo-500/30 transition-colors;
+}

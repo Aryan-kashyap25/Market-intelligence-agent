@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+crewai
+crewai-tools
+supabase
+python-dotenv
+beautifulsoup4
+requests
+langchain-google-genai
+pydantic

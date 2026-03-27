@@ -1,0 +1,127 @@
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Dict, Any
+import logging
+import asyncio
+
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from database.db import save_report, get_all_reports
+from backend.research_pipeline import run_market_research, PipelineError
+from backend.config import GROQ_API_KEY, SERPER_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+
+app = FastAPI(title="Agentic Market Research Squad")
+
+logger = logging.getLogger("market-research-api")
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO)
+
+# Add CORS Middleware to allow requests from the React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:5174", "http://127.0.0.1:5173", "http://127.0.0.1:5174"],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+class ResearchRequest(BaseModel):
+    topic: str
+
+import uuid
+from datetime import datetime
+
+MOCK_REPORTS = [
+    {
+        "id": "mock-123",
+        "topic": "Mock Report (No API Keys Found)",
+        "report_content": "# Mock Market Report\n\nThis is a mock report generated because no API keys were found in the `.env` file.\n\n## Executive Summary\nThe market is experiencing significant growth.\n\n## SWOT Analysis\n- **Strengths:** Great product.\n- **Weaknesses:** None.\n- **Opportunities:** Global expansion.\n- **Threats:** Competitors.\n\n*Please add your GROQ, SERPER, and SUPABASE keys in `.env` to get real AI-generated reports!*",
+        "created_at": "2026-03-07T12:00:00Z"
+    }
+]
+
+@app.post("/research")
+async def start_research(request: ResearchRequest):
+    """
+    Start the lean agentic research pipeline and return the generated report.
+    """
+    topic = request.topic
+    if not topic.strip():
+        raise HTTPException(status_code=400, detail="Topic is required.")
+
+    logger.info("Received /research request. topic=%s", topic)
+
+    if not GROQ_API_KEY or not SERPER_API_KEY:
+        raise HTTPException(status_code=400, detail="GROQ_API_KEY and SERPER_API_KEY are required.")
+
+    try:
+        pipeline_result = await asyncio.to_thread(
+            run_market_research,
+            topic,
+            GROQ_API_KEY,
+            SERPER_API_KEY,
+            1
+        )
+
+        report_content = pipeline_result["report_content"]
+        call_budget = pipeline_result["call_budget"]
+        report_record: Dict[str, Any]
+
+        if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
+            insert_response = save_report(topic, report_content)
+            call_budget["supabase_inserts"] += 1
+            inserted_rows = getattr(insert_response, "data", None) or []
+            report_record = inserted_rows[0] if inserted_rows else {
+                "id": f"generated-{uuid.uuid4()}",
+                "topic": topic,
+                "report_content": report_content,
+                "created_at": datetime.utcnow().isoformat() + "Z"
+            }
+        else:
+            report_record = {
+                "id": f"mock-{uuid.uuid4()}",
+                "topic": topic,
+                "report_content": report_content,
+                "created_at": datetime.utcnow().isoformat() + "Z"
+            }
+            MOCK_REPORTS.insert(0, report_record)
+
+        return {
+            "status": "success",
+            "message": "Research completed successfully.",
+            "report": report_record,
+            "call_budget": call_budget,
+            "sources": pipeline_result["sources"],
+        }
+    except PipelineError as e:
+        logger.exception("Research pipeline failed for topic=%s", topic)
+        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as e:
+        logger.exception("Unexpected error in /research for topic=%s", topic)
+        raise HTTPException(status_code=500, detail=f"Unexpected failure: {str(e)}")
+
+@app.get("/reports")
+async def fetch_reports():
+    """
+    Endpoint to fetch all stored reports.
+    """
+    try:
+        if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
+            # Return Mock Data
+            return {
+                "status": "success", 
+                "data": MOCK_REPORTS
+            }
+            
+        reports = get_all_reports()
+        return {"status": "success", "data": reports}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/")
+async def health_check():
+    return {"status": "ok", "service": "Agentic Market Research Squad API"}
