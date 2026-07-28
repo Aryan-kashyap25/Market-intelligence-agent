@@ -4,7 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Loader2, FileText, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8001';
 
 function App() {
     const [topic, setTopic] = useState('');
@@ -12,6 +12,7 @@ function App() {
     const [reports, setReports] = useState([]);
     const [selectedReport, setSelectedReport] = useState(null);
     const [error, setError] = useState(null);
+    const [reportsWarning, setReportsWarning] = useState(null);
 
     const runResearch = async (topic) => {
         const response = await fetch(`${API_BASE_URL}/research`, {
@@ -37,6 +38,7 @@ function App() {
             if (resp.data.status === 'success') {
                 const fetchedReports = resp.data.data || [];
                 setReports(fetchedReports);
+                setReportsWarning(resp.data.warning || null);
                 if (fetchedReports.length > 0) {
                     setSelectedReport((prev) => {
                         if (!prev) return fetchedReports[0];
@@ -168,9 +170,12 @@ function App() {
                         </div>
 
                         <div className="p-3 overflow-y-auto space-y-2 flex-1">
+                            {reportsWarning && (
+                                <p role="status" className="px-3 py-2 text-sm text-amber-300">{reportsWarning}</p>
+                            )}
                             {reports.length === 0 ? (
                                 <div className="text-center py-8 text-slate-500 text-sm">
-                                    No reports generated yet.
+                                    {reportsWarning ? 'No temporary reports yet.' : 'No reports generated yet.'}
                                 </div>
                             ) : (
                                 reports.map((report) => (
@@ -209,6 +214,10 @@ function App() {
                                     <span className="text-indigo-400 text-sm font-bold tracking-wider uppercase mb-2 block">Research Report</span>
                                     <h2 className="text-3xl font-bold text-white leading-tight">{selectedReport.topic}</h2>
                                 </div>
+
+                                {selectedReport.storage_warning && (
+                                    <p role="status" className="mb-6 text-sm text-amber-300">{selectedReport.storage_warning}</p>
+                                )}
 
                                 <div className="markdown-body text-slate-300">
                                     <ReactMarkdown>{selectedReport.report_content}</ReactMarkdown>

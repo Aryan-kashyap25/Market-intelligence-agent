@@ -1,5 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from httpx import ConnectError
+from postgrest.exceptions import APIError
 from pydantic import BaseModel
 from typing import Dict, Any
 import logging
@@ -11,7 +13,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database.db import save_report, get_all_reports
 from backend.research_pipeline import run_market_research, PipelineError
-from backend.config import GROQ_API_KEY, SERPER_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+from backend.config import OPENROUTER_API_KEY, SERPER_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
 app = FastAPI(title="Agentic Market Research Squad")
 
@@ -35,11 +37,13 @@ class ResearchRequest(BaseModel):
 import uuid
 from datetime import datetime
 
+temporary_reports: list[Dict[str, Any]] = []
+
 MOCK_REPORTS = [
     {
         "id": "mock-123",
         "topic": "Mock Report (No API Keys Found)",
-        "report_content": "# Mock Market Report\n\nThis is a mock report generated because no API keys were found in the `.env` file.\n\n## Executive Summary\nThe market is experiencing significant growth.\n\n## SWOT Analysis\n- **Strengths:** Great product.\n- **Weaknesses:** None.\n- **Opportunities:** Global expansion.\n- **Threats:** Competitors.\n\n*Please add your GROQ, SERPER, and SUPABASE keys in `.env` to get real AI-generated reports!*",
+        "report_content": "# Mock Market Report\n\nThis is a mock report generated because no API keys were found in the `.env` file.\n\n## Executive Summary\nThe market is experiencing significant growth.\n\n## SWOT Analysis\n- **Strengths:** Great product.\n- **Weaknesses:** None.\n- **Opportunities:** Global expansion.\n- **Threats:** Competitors.\n\n*Set `OPENROUTER_API_KEY` and `SERPER_API_KEY` in `.env` to generate reports.*",
         "created_at": "2026-03-07T12:00:00Z"
     }
 ]
@@ -55,40 +59,48 @@ async def start_research(request: ResearchRequest):
 
     logger.info("Received /research request. topic=%s", topic)
 
-    if not GROQ_API_KEY or not SERPER_API_KEY:
-        raise HTTPException(status_code=400, detail="GROQ_API_KEY and SERPER_API_KEY are required.")
+    if not OPENROUTER_API_KEY or not SERPER_API_KEY:
+        raise HTTPException(
+            status_code=400,
+            detail="Set OPENROUTER_API_KEY and SERPER_API_KEY in the project .env file.",
+        )
 
     try:
         pipeline_result = await asyncio.to_thread(
             run_market_research,
             topic,
-            GROQ_API_KEY,
+            OPENROUTER_API_KEY,
             SERPER_API_KEY,
             1
         )
 
         report_content = pipeline_result["report_content"]
         call_budget = pipeline_result["call_budget"]
-        report_record: Dict[str, Any]
+        report_record: Dict[str, Any] = {
+            "id": f"generated-{uuid.uuid4()}",
+            "topic": topic,
+            "report_content": report_content,
+            "created_at": datetime.utcnow().isoformat() + "Z",
+        }
 
         if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY:
-            insert_response = save_report(topic, report_content)
-            call_budget["supabase_inserts"] += 1
-            inserted_rows = getattr(insert_response, "data", None) or []
-            report_record = inserted_rows[0] if inserted_rows else {
-                "id": f"generated-{uuid.uuid4()}",
-                "topic": topic,
-                "report_content": report_content,
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
+            try:
+                insert_response = await asyncio.to_thread(save_report, topic, report_content)
+                call_budget["supabase_inserts"] += 1
+                inserted_rows = getattr(insert_response, "data", None) or []
+                if inserted_rows:
+                    report_record = inserted_rows[0]
+            except (ConnectError, APIError) as e:
+                if isinstance(e, APIError) and e.code != "PGRST205":
+                    raise
+                logger.warning("Could not save report to Supabase: %s", e)
+                storage_issue = "The Supabase reports table is missing" if isinstance(e, APIError) else "Supabase is unreachable"
+                report_record["storage_warning"] = f"{storage_issue}. This report is available until the backend restarts."
         else:
-            report_record = {
-                "id": f"mock-{uuid.uuid4()}",
-                "topic": topic,
-                "report_content": report_content,
-                "created_at": datetime.utcnow().isoformat() + "Z"
-            }
-            MOCK_REPORTS.insert(0, report_record)
+            report_record["storage_warning"] = "Supabase is not configured. This report is available until the backend restarts."
+
+        if "storage_warning" in report_record:
+            temporary_reports.insert(0, report_record)
 
         return {
             "status": "success",
@@ -111,14 +123,29 @@ async def fetch_reports():
     """
     try:
         if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
-            # Return Mock Data
             return {
-                "status": "success", 
-                "data": MOCK_REPORTS
+                "status": "success",
+                "data": [*temporary_reports, *MOCK_REPORTS],
             }
-            
-        reports = get_all_reports()
+
+        reports = await asyncio.to_thread(get_all_reports)
+        if temporary_reports:
+            reports = sorted(
+                [*temporary_reports, *reports],
+                key=lambda report: report.get("created_at") or "",
+                reverse=True,
+            )
         return {"status": "success", "data": reports}
+    except (ConnectError, APIError) as e:
+        if isinstance(e, APIError) and e.code != "PGRST205":
+            raise HTTPException(status_code=500, detail=str(e)) from e
+        logger.warning("Could not load reports from Supabase: %s", e)
+        storage_issue = "The Supabase reports table is missing" if isinstance(e, APIError) else "Supabase is unreachable"
+        return {
+            "status": "success",
+            "data": list(temporary_reports),
+            "warning": f"{storage_issue}. Saved reports are temporarily unavailable.",
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

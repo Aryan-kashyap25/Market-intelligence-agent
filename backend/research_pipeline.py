@@ -5,9 +5,14 @@ from typing import Any, Dict, List, Tuple
 
 import requests
 from bs4 import BeautifulSoup
+from langchain_openai import ChatOpenAI
+from openai import APIConnectionError, APIStatusError
+
+from backend.llm import create_openrouter_chat
 
 
 logger = logging.getLogger("market-research-pipeline")
+REPORT_COMPLETION_TOKENS = 4096
 
 
 class PipelineError(Exception):
@@ -84,52 +89,50 @@ def researcher_step(topic: str, serper_api_key: str, call_budget: Dict[str, int]
     }
 
 
-def _call_groq_with_backoff(prompt: str, groq_api_key: str, call_budget: Dict[str, int], max_retries: int = 3) -> str:
-    endpoint = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {groq_api_key}",
-        "Content-Type": "application/json"
-    }
-
+def _call_openrouter_with_backoff(
+    prompt: str, llm: ChatOpenAI, call_budget: Dict[str, int], max_retries: int = 3
+) -> str:
     delay_seconds = 2
+    max_tokens = REPORT_COMPLETION_TOKENS
     for attempt in range(max_retries + 1):
-        payload = {
-            "model": "llama-3.3-70b-versatile",
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.3,
-            "max_tokens": 4096,
-        }
-
-        response = requests.post(endpoint, headers=headers, json=payload, timeout=45)
-        call_budget["groq_calls"] += 1
-
-        if response.status_code == 429:
+        call_budget["openrouter_calls"] += 1
+        try:
+            response = llm.invoke(prompt, max_tokens=max_tokens)
+        except APIConnectionError as error:
+            raise PipelineError("Could not reach the OpenRouter API.") from error
+        except APIStatusError as error:
+            status = error.status_code
+            if status not in (429, 502, 503, 504):
+                raise PipelineError(f"OpenRouter API request failed (HTTP {status}).") from error
             if attempt == max_retries:
-                raise PipelineError("Groq rate limit exceeded after retries (HTTP 429).")
-            logger.warning("Groq 429 encountered. retry_attempt=%s wait_seconds=%s", attempt + 1, delay_seconds)
+                raise PipelineError(
+                    f"OpenRouter is temporarily unavailable after retries (HTTP {status}). Try again shortly."
+                ) from error
+            logger.warning("OpenRouter HTTP %s. retry_attempt=%s wait_seconds=%s", status, attempt + 1, delay_seconds)
             time.sleep(delay_seconds)
             delay_seconds *= 2
             continue
 
-        if response.status_code >= 400:
-            raise PipelineError(f"Groq API failed with status {response.status_code}: {response.text}")
+        finish_reason = response.response_metadata.get("finish_reason")
+        if finish_reason == "length":
+            if max_tokens == REPORT_COMPLETION_TOKENS and attempt < max_retries:
+                max_tokens *= 2
+                logger.warning("OpenRouter reached the completion token limit. Retrying with %s tokens.", max_tokens)
+                continue
+            raise PipelineError("OpenRouter reached the response length limit before completing the report.")
+        if finish_reason not in (None, "stop"):
+            logger.warning("OpenRouter returned an incomplete response. finish_reason=%s", finish_reason)
+            raise PipelineError("OpenRouter did not complete the response.")
+        text = response.text.strip()
+        if not text:
+            raise PipelineError("OpenRouter API returned no report text.")
+        return text
 
-        payload_json = response.json()
-        choices = payload_json.get("choices", [])
-        if not choices:
-            raise PipelineError("Groq API returned no choices.")
-
-        text_output = choices[0].get("message", {}).get("content", "")
-        if not text_output.strip():
-            raise PipelineError("Groq API returned an empty response.")
-
-        return text_output.strip()
-
-    raise PipelineError("Groq call failed unexpectedly.")
+    raise PipelineError("OpenRouter call failed unexpectedly.")
 
 
-def analyst_step(topic: str, researcher_payload: Dict[str, Any], groq_api_key: str, call_budget: Dict[str, int]) -> str:
-    logger.info("[Analyst] running Groq analysis")
+def analyst_step(topic: str, researcher_payload: Dict[str, Any], llm: ChatOpenAI, call_budget: Dict[str, int]) -> str:
+    logger.info("[Analyst] running OpenRouter analysis")
 
     source_preview = []
     for doc in researcher_payload["documents"]:
@@ -146,10 +149,10 @@ def analyst_step(topic: str, researcher_payload: Dict[str, Any], groq_api_key: s
         + "\n\n---\n\n".join(source_preview)
     )
 
-    return _call_groq_with_backoff(prompt, groq_api_key, call_budget)
+    return _call_openrouter_with_backoff(prompt, llm, call_budget)
 
 
-def writer_step(topic: str, analyst_output: str, groq_api_key: str, call_budget: Dict[str, int]) -> str:
+def writer_step(topic: str, analyst_output: str, llm: ChatOpenAI, call_budget: Dict[str, int]) -> str:
     logger.info("[Writer] generating report")
 
     prompt = (
@@ -161,13 +164,13 @@ def writer_step(topic: str, analyst_output: str, groq_api_key: str, call_budget:
         "- SWOT Analysis\n"
         "- Market Trends\n"
         "- Conclusion\n\n"
-        "Write a comprehensive, highly detailed report containing AT LEAST 600 words. Ensure the words 'Market', 'SWOT', and 'Conclusion' explicitly appear in the text. Include extensive details and numbers where available.\n\n"
+        "Write 550 to 700 words in concise, factual language. Include numbers where available.\n\n"
         f"Topic: {topic}\n\n"
         "Analysis Input:\n"
         f"{analyst_output}"
     )
 
-    return _call_groq_with_backoff(prompt, groq_api_key, call_budget)
+    return _call_openrouter_with_backoff(prompt, llm, call_budget)
 
 
 def validate_report(report_content: str) -> Tuple[bool, List[str]]:
@@ -175,8 +178,8 @@ def validate_report(report_content: str) -> Tuple[bool, List[str]]:
 
     errors: List[str] = []
     words = report_content.split()
-    if len(words) <= 250:
-        errors.append("report length must be greater than 250 words")
+    if len(words) <= 500:
+        errors.append("report length must be greater than 500 words")
 
     report_lower = report_content.lower()
     if "swot" not in report_lower:
@@ -189,24 +192,25 @@ def validate_report(report_content: str) -> Tuple[bool, List[str]]:
     return len(errors) == 0, errors
 
 
-def run_market_research(topic: str, groq_api_key: str, serper_api_key: str, validation_retries: int = 1) -> Dict[str, Any]:
-    if not groq_api_key:
-        raise PipelineError("GROQ_API_KEY is required for analysis and report generation.")
+def run_market_research(topic: str, openrouter_api_key: str, serper_api_key: str, validation_retries: int = 1) -> Dict[str, Any]:
+    if not openrouter_api_key:
+        raise PipelineError("OPENROUTER_API_KEY is required for analysis and report generation.")
     if not serper_api_key:
         raise PipelineError("SERPER_API_KEY is required for web search.")
 
+    llm = create_openrouter_chat(openrouter_api_key, max_retries=0, timeout=120)
     last_validation_errors: List[str] = []
     call_budget = {
         "serper_api_calls": 0,
         "scrape_http_calls": 0,
-        "groq_calls": 0,
+        "openrouter_calls": 0,
         "supabase_inserts": 0,
     }
 
     for attempt in range(validation_retries + 1):
         researcher_payload = researcher_step(topic, serper_api_key, call_budget)
-        analyst_output = analyst_step(topic, researcher_payload, groq_api_key, call_budget)
-        report_content = writer_step(topic, analyst_output, groq_api_key, call_budget)
+        analyst_output = analyst_step(topic, researcher_payload, llm, call_budget)
+        report_content = writer_step(topic, analyst_output, llm, call_budget)
 
         is_valid, errors = validate_report(report_content)
         if is_valid:

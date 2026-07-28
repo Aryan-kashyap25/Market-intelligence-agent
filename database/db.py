@@ -7,12 +7,13 @@ def get_supabase_client() -> Client:
         raise ValueError("Supabase URL and Key must be provided.")
     return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
 
-def save_report(topic: str, report_content: str):
+def save_report(topic: str, report_content: str, pdf_filename: str = None):
     """Saves a generated report to the Supabase database."""
     supabase = get_supabase_client()
     data = {
         "topic": topic,
-        "report_content": report_content
+        "report_content": report_content,
+        "pdf_filename": pdf_filename
     }
     response = supabase.table("reports").insert(data).execute()
     return response

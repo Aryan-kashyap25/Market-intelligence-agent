@@ -4,7 +4,7 @@ An intelligent, autonomous market research application powered by AI agents. Thi
 
 ## Features ✨
 - **Multi-Agent Architecture**: Under the hood, this uses an agentic workflow (via tools like CrewAI) to coordinate research tasks across different AI personas.
-- **Dynamic Research Pipeline**: Analyzes companies, industries, and market trends using LLMs (Groq / Gemini).
+- **Dynamic Research Pipeline**: Uses OpenRouter with Nemotron 3.5 Lightning and Gemma 4 31B as a fallback.
 - **Sentiment Analysis endpoint**: Fast and reliable sentiment classification of ongoing market news.
 - **Supabase Integration**: Stores and retrieves generated market intelligence reports persistently.
 - **Modern Full-Stack**: 
@@ -17,7 +17,7 @@ An intelligent, autonomous market research application powered by AI agents. Thi
 - Python 3.10+
 - Node.js & npm
 - Supabase account (for database)
-- Groq / Gemini API keys
+- OpenRouter and Serper API keys
 
 ### Setup
 1. **Clone the repository**
@@ -32,7 +32,7 @@ An intelligent, autonomous market research application powered by AI agents. Thi
    source venv/bin/activate  # On Windows: venv\Scripts\activate
    pip install -r requirements.txt
    ```
-   Add your `.env` variables (e.g., `GROQ_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY`).
+   Use the project-root `.env` for both servers. Set `OPENROUTER_API_KEY` and `SERPER_API_KEY` for research. Set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to save reports. `VITE_API_BASE_URL` points the frontend to the local API at `http://127.0.0.1:8001`.
    Start the FastAPI server:
    ```bash
    uvicorn main:app --reload --port 8001
@@ -47,3 +47,4 @@ An intelligent, autonomous market research application powered by AI agents. Thi
 
 ## License
 MIT
+    

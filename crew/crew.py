@@ -1,5 +1,4 @@
-import os
-from crewai import Task, Crew, Process, LLM
+from crewai import Task, Crew, Process
 import logging
 from datetime import datetime
 
@@ -7,18 +6,17 @@ from backend.agents.research import create_researcher_agent
 from backend.agents.analyst import create_analyst_agent
 from backend.agents.writer import create_writer_agent
 from backend.agents.review import create_reviewer_agent
+from backend.config import OPENROUTER_API_KEY
+from backend.llm import create_openrouter_chat
+from crew.openrouter_llm import OpenRouterCrewLLM
 from database.db import save_report
-
-from langchain_groq import ChatGroq
 
 logger = logging.getLogger("market-research-crew")
 
 def get_llm():
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise ValueError("GROQ_API_KEY is not set.")
-    # Initialize Groq using Langchain Wrapper
-    return ChatGroq(model="llama-3.3-70b-versatile", groq_api_key=api_key, temperature=0.7)
+    if not OPENROUTER_API_KEY:
+        raise ValueError("OPENROUTER_API_KEY is not set.")
+    return OpenRouterCrewLLM(create_openrouter_chat(OPENROUTER_API_KEY, temperature=0.7))
 
 def run_research_crew(topic: str):
     """
@@ -96,7 +94,7 @@ def run_research_crew(topic: str):
             "## Error Details\n"
             f"{str(e)}\n\n"
             "## What to check\n"
-            "- Groq API quota/billing and rate limits\n"
+            "- OpenRouter API key and rate limits\n"
             "- Serper API key validity\n"
             "- Supabase credentials and table permissions\n"
         )
