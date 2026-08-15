@@ -1,6 +1,7 @@
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any, Dict, List, Tuple
 
 import requests
@@ -38,7 +39,9 @@ def _extract_top_urls(search_payload: Dict[str, Any], limit: int = 3) -> List[st
     return urls
 
 
-def researcher_step(topic: str, serper_api_key: str, call_budget: Dict[str, int]) -> Dict[str, Any]:
+def researcher_step(
+    topic: str, serper_api_key: str, call_budget: Dict[str, int], checkpoint: Callable[[str], None] | None = None
+) -> Dict[str, Any]:
     logger.info("[Researcher] search started topic=%s", topic)
     search_url = "https://google.serper.dev/search"
     payload = {"q": topic, "num": 5}
@@ -58,6 +61,8 @@ def researcher_step(topic: str, serper_api_key: str, call_budget: Dict[str, int]
 
     scraped_documents: List[Dict[str, str]] = []
     for url in urls:
+        if checkpoint:
+            checkpoint("searching")
         logger.info("[Researcher] scraping url=%s", url)
         page_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -90,11 +95,14 @@ def researcher_step(topic: str, serper_api_key: str, call_budget: Dict[str, int]
 
 
 def _call_openrouter_with_backoff(
-    prompt: str, llm: ChatOpenAI, call_budget: Dict[str, int], max_retries: int = 3
+    prompt: Any, llm: ChatOpenAI, call_budget: Dict[str, int], max_retries: int = 3,
+    checkpoint: Callable[[], None] | None = None,
 ) -> str:
     delay_seconds = 2
     max_tokens = REPORT_COMPLETION_TOKENS
     for attempt in range(max_retries + 1):
+        if checkpoint:
+            checkpoint()
         call_budget["openrouter_calls"] += 1
         try:
             response = llm.invoke(prompt, max_tokens=max_tokens)
@@ -131,7 +139,7 @@ def _call_openrouter_with_backoff(
     raise PipelineError("OpenRouter call failed unexpectedly.")
 
 
-def analyst_step(topic: str, researcher_payload: Dict[str, Any], llm: ChatOpenAI, call_budget: Dict[str, int]) -> str:
+def analyst_step(topic: str, researcher_payload: Dict[str, Any], llm: ChatOpenAI, call_budget: Dict[str, int], checkpoint=None) -> str:
     logger.info("[Analyst] running OpenRouter analysis")
 
     source_preview = []
@@ -149,10 +157,10 @@ def analyst_step(topic: str, researcher_payload: Dict[str, Any], llm: ChatOpenAI
         + "\n\n---\n\n".join(source_preview)
     )
 
-    return _call_openrouter_with_backoff(prompt, llm, call_budget)
+    return _call_openrouter_with_backoff(prompt, llm, call_budget, checkpoint=checkpoint)
 
 
-def writer_step(topic: str, analyst_output: str, llm: ChatOpenAI, call_budget: Dict[str, int]) -> str:
+def writer_step(topic: str, analyst_output: str, llm: ChatOpenAI, call_budget: Dict[str, int], checkpoint=None) -> str:
     logger.info("[Writer] generating report")
 
     prompt = (
@@ -170,7 +178,7 @@ def writer_step(topic: str, analyst_output: str, llm: ChatOpenAI, call_budget: D
         f"{analyst_output}"
     )
 
-    return _call_openrouter_with_backoff(prompt, llm, call_budget)
+    return _call_openrouter_with_backoff(prompt, llm, call_budget, checkpoint=checkpoint)
 
 
 def validate_report(report_content: str) -> Tuple[bool, List[str]]:
@@ -192,7 +200,10 @@ def validate_report(report_content: str) -> Tuple[bool, List[str]]:
     return len(errors) == 0, errors
 
 
-def run_market_research(topic: str, openrouter_api_key: str, serper_api_key: str, validation_retries: int = 1) -> Dict[str, Any]:
+def run_market_research(
+    topic: str, openrouter_api_key: str, serper_api_key: str, validation_retries: int = 1,
+    *, checkpoint: Callable[[str], None] | None = None,
+) -> Dict[str, Any]:
     if not openrouter_api_key:
         raise PipelineError("OPENROUTER_API_KEY is required for analysis and report generation.")
     if not serper_api_key:
@@ -208,10 +219,18 @@ def run_market_research(topic: str, openrouter_api_key: str, serper_api_key: str
     }
 
     for attempt in range(validation_retries + 1):
-        researcher_payload = researcher_step(topic, serper_api_key, call_budget)
-        analyst_output = analyst_step(topic, researcher_payload, llm, call_budget)
-        report_content = writer_step(topic, analyst_output, llm, call_budget)
+        if checkpoint:
+            checkpoint("searching")
+        researcher_payload = researcher_step(topic, serper_api_key, call_budget, checkpoint)
+        analyst_output = analyst_step(
+            topic, researcher_payload, llm, call_budget, (lambda: checkpoint("analyzing")) if checkpoint else None
+        )
+        report_content = writer_step(
+            topic, analyst_output, llm, call_budget, (lambda: checkpoint("writing")) if checkpoint else None
+        )
 
+        if checkpoint:
+            checkpoint("validating")
         is_valid, errors = validate_report(report_content)
         if is_valid:
             return {

@@ -23,3 +23,8 @@ def get_all_reports():
     supabase = get_supabase_client()
     response = supabase.table("reports").select("*").order('created_at', desc=True).execute()
     return response.data
+
+
+def get_report(report_id: str):
+    response = get_supabase_client().table("reports").select("*").eq("id", report_id).limit(1).execute()
+    return response.data[0] if response.data else None
