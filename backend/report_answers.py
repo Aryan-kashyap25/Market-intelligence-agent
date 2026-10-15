@@ -13,6 +13,10 @@ def terms(text: str) -> set[str]:
     return {word.removesuffix("s") for word in re.findall(r"[^\W_]+", text.casefold()) if len(word) > 2 and word not in STOP_WORDS}
 
 
+def section_anchor(heading: str) -> str:
+    return "report-" + (re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-") or "section")
+
+
 def retrieve_passages(markdown: str, question: str, previous_question: str = "") -> list[dict]:
     sections = re.split(r"^\s*(#{1,6})\s+([^\n]+)\s*$", markdown, flags=re.MULTILINE)
     passages = []
@@ -22,7 +26,9 @@ def retrieve_passages(markdown: str, question: str, previous_question: str = "")
         words = content.split()
         for start in range(0, len(words), 130):
             excerpt = " ".join(words[start:start + 155])
-            passages.append({"heading": heading, "excerpt": excerpt, "index": len(passages) + 1})
+            urls = list(dict.fromkeys(re.findall(r"\[\d+\]\(<?(https?://[^>\s)]+)>?\)", excerpt)))
+            passages.append({"heading": heading, "anchor": section_anchor(heading), "urls": urls,
+                             "excerpt": excerpt, "index": len(passages) + 1})
 
     question_terms = terms(question)
     previous_terms = terms(previous_question)
@@ -50,7 +56,10 @@ def answer_from_report(report: dict, question: str, previous_question: str, api_
     chat = create_openrouter_chat(api_key, max_retries=0, timeout=120)
     answer = _call_openrouter_with_backoff(prompt, chat, {"openrouter_calls": 0})
     by_id = {item["index"]: item for item in evidence}
-    references = list(dict.fromkeys(int(number) for number in re.findall(r"\[(\d{1,5})\]", answer)))
+    references = list(dict.fromkeys(
+        int(number) for group in re.findall(r"\[(\d{1,5}(?:\s*,\s*\d{1,5})*)\]", answer)
+        for number in group.split(",")
+    ))
     if not references or any(number not in by_id for number in references):
         return {"answer": NO_EVIDENCE, "citations": []}
     return {"answer": answer, "citations": [by_id[number] for number in references]}
