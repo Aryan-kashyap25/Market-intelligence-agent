@@ -1,22 +1,22 @@
-fastapi
-uvicorn
-crewai
-crewai-tools
-supabase
-httpx
-postgrest
-python-dotenv
-beautifulsoup4
-requests
-langchain-openai~=1.3.4
-openai>=2,<3
-reportlab
-markdown2
-pydantic
-langgraph>=1,<2
-langgraph-checkpoint-sqlite>=3,<4
-pypdf
-python-multipart
-defusedxml
-bleach
-playwright
+    fastapi
+    uvicorn
+    crewai
+    crewai-tools
+    supabase
+    httpx
+    postgrest
+    python-dotenv
+    beautifulsoup4
+    requests
+    langchain-openai~=1.3.4
+    openai>=2,<3
+    reportlab
+    markdown2
+    pydantic
+    langgraph>=1,<2
+    langgraph-checkpoint-sqlite>=3,<4
+    pypdf
+    python-multipart
+    defusedxml
+    bleach
+    playwright
